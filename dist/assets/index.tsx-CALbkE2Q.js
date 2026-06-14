@@ -1,6 +1,6 @@
 import { r as reactExports, c as createRoot, j as jsxRuntimeExports, R as React } from './client-2fZS0xvb.js';
 import { b as saveSession, g as getSettings } from './storage-D-rnLahJ.js';
-import { m as makeWordStream, f as fetchWordList, a as fetchTheme, b as applyTheme, t as toThemeVars } from './fetchTheme-Cm6-LxCF.js';
+import { m as makeWordStream, f as fetchWordList, a as fetchTheme, b as applyTheme, t as toThemeVars } from './fetchTheme-CkLY-wyZ.js';
 
 const FONT_SZ = 26;
 const EASE_MS = 65;

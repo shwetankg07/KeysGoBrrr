@@ -20,7 +20,7 @@
   "content_scripts": [
     {
       "js": [
-        "assets/index.tsx-loader-CZutoTVG.js"
+        "assets/index.tsx-loader-BwJZ-k_3.js"
       ],
       "matches": [
         "<all_urls>"
@@ -37,8 +37,8 @@
         "assets/*",
         "assets/client-2fZS0xvb.js",
         "assets/storage-D-rnLahJ.js",
-        "assets/fetchTheme-Cm6-LxCF.js",
-        "assets/index.tsx-zxweQncd.js"
+        "assets/fetchTheme-CkLY-wyZ.js",
+        "assets/index.tsx-CALbkE2Q.js"
       ],
       "use_dynamic_url": false
     }

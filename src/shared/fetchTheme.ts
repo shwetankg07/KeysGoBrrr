@@ -1,40 +1,58 @@
 import { getCachedTheme, setCachedTheme } from './storage';
 import type { ThemeVars } from './types';
 
-const RAW_BASE =
-  'https://raw.githubusercontent.com/monkeytypecom/monkeytype/master/frontend/static/themes';
+const THEME_BASE =
+  'https://raw.githubusercontent.com/monkeytypegame/monkeytype/master/frontend/static/themes';
 
-/** Parse CSS variable declarations from a Monkeytype theme file. */
-function parseCSSVars(css: string): Record<string, string> {
-  const vars: Record<string, string> = {};
-  const re  = /--([\w-]+)\s*:\s*([^;]+);/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(css)) !== null) {
-    vars[`--${m[1]}`] = m[2].trim();
-  }
-  return vars;
+// ── Schema type ───────────────────────────────────────────────────────────────
+
+// Monkeytype theme files are JSON with camelCase color keys.
+// Only the fields we actually use are required here.
+interface MonkeytypeThemeJson {
+  bgColor:    string;
+  mainColor:  string;
+  subColor:   string;
+  textColor:  string;
+  errorColor: string;
 }
 
+// ── Public API ────────────────────────────────────────────────────────────────
+
 /**
- * Fetch a Monkeytype CSS theme and return its CSS variables as a plain object.
- * Cached in chrome.storage.local after first fetch.
+ * Fetch a Monkeytype theme JSON and return its colors as a kebab-case map.
+ *
+ * Source:  /themes/{name}.json  (camelCase keys, e.g. bgColor, mainColor)
+ * Returns: { '--bg-color': '#...', '--main-color': '#...', ... }
+ *
+ * Cached in chrome.storage.local after the first successful fetch.
  */
 export async function fetchTheme(name: string): Promise<Record<string, string>> {
   const cached = await getCachedTheme(name);
   if (cached) return cached;
 
-  const res = await fetch(`${RAW_BASE}/${name}.css`);
+  const res = await fetch(`${THEME_BASE}/${name}.json`);
   if (!res.ok) throw new Error(`Theme "${name}" not found (HTTP ${res.status})`);
 
-  const css  = await res.text();
-  const vars = parseCSSVars(css);
+  const json = await res.json() as MonkeytypeThemeJson;
+
+  // Translate camelCase JSON keys → kebab-case intermediate names.
+  // toThemeVars() reads these names to build the ThemeVars struct,
+  // which applyTheme() then writes as --tm-* custom properties in the Shadow DOM.
+  const vars: Record<string, string> = {
+    '--bg-color':    json.bgColor,
+    '--main-color':  json.mainColor,
+    '--sub-color':   json.subColor,
+    '--text-color':  json.textColor,
+    '--error-color': json.errorColor,
+  };
+
   await setCachedTheme(name, vars);
   return vars;
 }
 
 /**
- * Map Monkeytype's CSS variable names to our simplified ThemeVars interface.
- * Falls back gracefully if the theme doesn't define every variable.
+ * Map the intermediate kebab-case color map to the ThemeVars interface
+ * consumed by applyTheme().
  */
 export function toThemeVars(vars: Record<string, string>): ThemeVars {
   return {
@@ -46,7 +64,11 @@ export function toThemeVars(vars: Record<string, string>): ThemeVars {
   };
 }
 
-/** Inject ThemeVars as CSS custom properties on a target element. */
+/**
+ * Write ThemeVars as CSS custom properties on a target element.
+ * Call this on the Shadow DOM's themeHost div so the vars cascade to all
+ * character spans and the stats display without touching the host page's styles.
+ */
 export function applyTheme(el: HTMLElement, vars: ThemeVars): void {
   el.style.setProperty('--tm-bg',      vars.bg);
   el.style.setProperty('--tm-text',    vars.text);

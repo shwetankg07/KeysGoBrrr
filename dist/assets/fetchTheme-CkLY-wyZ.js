@@ -1,14 +1,29 @@
 import { c as getCachedWords, d as setCachedWords, e as getCachedTheme, f as setCachedTheme } from './storage-D-rnLahJ.js';
 
-const RAW_BASE$1 = "https://raw.githubusercontent.com/monkeytypecom/monkeytype/master/frontend/static/languages";
+const LANG_BASE = "https://raw.githubusercontent.com/monkeytypegame/monkeytype/master/frontend/static/languages";
+const QUOTE_BASE = "https://raw.githubusercontent.com/monkeytypegame/monkeytype/master/frontend/static/quotes";
+const QUOTE_KEYS = /* @__PURE__ */ new Set(["quotes"]);
+const QUOTE_FILE = {
+  quotes: "english"
+};
 async function fetchWordList(name) {
   const cached = await getCachedWords(name);
   if (cached) return cached;
-  const res = await fetch(`${RAW_BASE$1}/${name}.json`);
-  if (!res.ok) throw new Error(`Word list "${name}" not found (HTTP ${res.status})`);
-  const data = await res.json();
-  await setCachedWords(name, data.words);
-  return data.words;
+  let words;
+  if (QUOTE_KEYS.has(name)) {
+    const file = QUOTE_FILE[name] ?? name;
+    const res = await fetch(`${QUOTE_BASE}/${file}.json`);
+    if (!res.ok) throw new Error(`Quote list "${name}" not found (HTTP ${res.status})`);
+    const data = await res.json();
+    words = data.quotes.map((q) => q.text);
+  } else {
+    const res = await fetch(`${LANG_BASE}/${name}.json`);
+    if (!res.ok) throw new Error(`Word list "${name}" not found (HTTP ${res.status})`);
+    const data = await res.json();
+    words = data.words;
+  }
+  await setCachedWords(name, words);
+  return words;
 }
 function shuffle(arr) {
   const a = arr.slice();
@@ -26,23 +41,20 @@ function makeWordStream(pool) {
   };
 }
 
-const RAW_BASE = "https://raw.githubusercontent.com/monkeytypecom/monkeytype/master/frontend/static/themes";
-function parseCSSVars(css) {
-  const vars = {};
-  const re = /--([\w-]+)\s*:\s*([^;]+);/g;
-  let m;
-  while ((m = re.exec(css)) !== null) {
-    vars[`--${m[1]}`] = m[2].trim();
-  }
-  return vars;
-}
+const THEME_BASE = "https://raw.githubusercontent.com/monkeytypegame/monkeytype/master/frontend/static/themes";
 async function fetchTheme(name) {
   const cached = await getCachedTheme(name);
   if (cached) return cached;
-  const res = await fetch(`${RAW_BASE}/${name}.css`);
+  const res = await fetch(`${THEME_BASE}/${name}.json`);
   if (!res.ok) throw new Error(`Theme "${name}" not found (HTTP ${res.status})`);
-  const css = await res.text();
-  const vars = parseCSSVars(css);
+  const json = await res.json();
+  const vars = {
+    "--bg-color": json.bgColor,
+    "--main-color": json.mainColor,
+    "--sub-color": json.subColor,
+    "--text-color": json.textColor,
+    "--error-color": json.errorColor
+  };
   await setCachedTheme(name, vars);
   return vars;
 }
