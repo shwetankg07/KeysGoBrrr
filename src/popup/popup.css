@@ -1,0 +1,80 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Base ──────────────────────────────────────────────────────────────────── */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  width: 360px;
+  min-height: 480px;
+  background: linear-gradient(135deg, #0f0c29, #302b63, #24243e);
+  font-family: 'Courier New', Courier, monospace;
+  color: #e0e0ff;
+  overflow: hidden;
+}
+
+/* ── Glassmorphism card ────────────────────────────────────────────────────── */
+.glass {
+  background: rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+}
+
+/* ── Stat card ─────────────────────────────────────────────────────────────── */
+.stat-card {
+  @apply glass;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stat-label  { font-size: 10px; letter-spacing: .1em; color: #8888aa; text-transform: uppercase; }
+.stat-value  { font-size: 28px; font-weight: 700; color: #e94560; line-height: 1; }
+
+/* ── Select dropdown ───────────────────────────────────────────────────────── */
+.tm-select {
+  @apply glass;
+  width: 100%;
+  padding: 9px 12px;
+  font-family: inherit;
+  font-size: 13px;
+  color: #e0e0ff;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M0 0l6 8 6-8z' fill='%23888'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  cursor: pointer;
+  transition: border-color .15s;
+}
+.tm-select:focus { outline: none; border-color: rgba(233,69,96,.6); }
+.tm-select option { background: #1a1a2e; }
+
+/* ── Session row ───────────────────────────────────────────────────────────── */
+.session-row {
+  display: grid;
+  grid-template-columns: 1fr 64px 52px 80px;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: rgba(255,255,255,.04);
+  border: 1px solid rgba(255,255,255,.07);
+}
+.session-row .wpm { color: #e94560; font-weight: 700; font-size: 15px; }
+.session-row .acc { color: #50fa7b; }
+.session-row .ts  { color: #8888aa; font-size: 10px; }
+
+/* ── Tab button ────────────────────────────────────────────────────────────── */
+.tab-btn {
+  flex: 1; padding: 8px 0;
+  font-family: inherit; font-size: 12px; letter-spacing: .08em;
+  text-transform: uppercase; cursor: pointer;
+  background: transparent; border: none;
+  color: #8888aa; transition: color .15s, border-bottom .15s;
+  border-bottom: 2px solid transparent;
+}
+.tab-btn.active { color: #e94560; border-bottom-color: #e94560; }
