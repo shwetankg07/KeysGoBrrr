@@ -29,11 +29,16 @@ export const WORD_LISTS: Record<string, string> = {
 };
 
 export const THEMES: Record<string, string> = {
-  dracula:    'Dracula',
-  carbon:     'Carbon',
+  dracula:     'Dracula',
+  catppuccin:  'Catppuccin',
+  tokyo_night: 'Tokyo Night',
+  nord:        'Nord',
+  monokai:     'Monokai',
   serika_dark: 'Serika Dark',
-  monokai:    'Monokai',
-  nord:       'Nord',
+  carbon:      'Carbon',
+  matrix:      'Matrix',
+  botanical:   'Botanical',
+  '8008':      '8008',
 };
 
 export const DEFAULTS: Settings = {

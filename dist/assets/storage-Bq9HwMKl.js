@@ -6,10 +6,15 @@ const WORD_LISTS = {
 };
 const THEMES = {
   dracula: "Dracula",
-  carbon: "Carbon",
-  serika_dark: "Serika Dark",
+  catppuccin: "Catppuccin",
+  tokyo_night: "Tokyo Night",
+  nord: "Nord",
   monokai: "Monokai",
-  nord: "Nord"
+  serika_dark: "Serika Dark",
+  carbon: "Carbon",
+  matrix: "Matrix",
+  botanical: "Botanical",
+  "8008": "8008"
 };
 const DEFAULTS = {
   wordList: "english_1k",
@@ -54,17 +59,5 @@ async function setCachedWords(key, words) {
     (resolve) => chrome.storage.local.set({ [`words_${key}`]: words }, resolve)
   );
 }
-async function getCachedTheme(key) {
-  return new Promise((resolve) => {
-    chrome.storage.local.get(`theme_${key}`, (data) => {
-      resolve(data[`theme_${key}`] ?? null);
-    });
-  });
-}
-async function setCachedTheme(key, vars) {
-  return new Promise(
-    (resolve) => chrome.storage.local.set({ [`theme_${key}`]: vars }, resolve)
-  );
-}
 
-export { THEMES as T, WORD_LISTS as W, getSessions as a, saveSession as b, getCachedWords as c, setCachedWords as d, getCachedTheme as e, setCachedTheme as f, getSettings as g, setSettings as s };
+export { THEMES as T, WORD_LISTS as W, getSessions as a, saveSession as b, getCachedWords as c, setCachedWords as d, getSettings as g, setSettings as s };

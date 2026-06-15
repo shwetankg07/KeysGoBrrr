@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { getSettings }               from '../shared/storage';
 import { fetchWordList }              from '../shared/fetchWords';
-import { fetchTheme, toThemeVars, applyTheme } from '../shared/fetchTheme';
+import { fetchTheme, applyTheme } from '../shared/fetchTheme';
 import { useTreadmill }               from './useTreadmill';
 
 const FALLBACK_WORDS: string[] = [
@@ -80,18 +80,13 @@ export function Treadmill() {
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
-    function applyThemeToShadow(rawVars: Record<string, string>) {
-      // Write CSS custom properties directly onto the Shadow DOM wrapper div.
-      // Because the Shadow root is isolated, any page-level :root declarations
-      // have no effect here — this is the only path the vars travel.
+    function applyThemeToShadow(themeName: string) {
       if (themeHostRef.current) {
-        applyTheme(themeHostRef.current, toThemeVars(rawVars));
+        applyTheme(themeHostRef.current, fetchTheme(themeName));
       }
     }
 
     function applyWords(words: string[], wordListKey: string) {
-      // Tear down the running engine and start fresh. Typing progress is
-      // intentionally reset — the user explicitly switched word lists.
       resetEngineRef.current(words, wordListKey);
     }
 
@@ -99,11 +94,10 @@ export function Treadmill() {
 
     async function loadInitialSettings() {
       const settings = await getSettings();
-      const [words, rawVars] = await Promise.all([
-        fetchWordList(settings.wordList).catch(() => FALLBACK_WORDS),
-        fetchTheme(settings.theme).catch(() => ({})),
-      ]);
-      applyThemeToShadow(rawVars);
+      // Theme is now a local lookup — apply synchronously before the word
+      // fetch completes so the overlay is never briefly un-themed.
+      applyThemeToShadow(settings.theme);
+      const words = await fetchWordList(settings.wordList).catch(() => FALLBACK_WORDS);
       applyWords(words, settings.wordList);
     }
     void loadInitialSettings();
@@ -116,17 +110,12 @@ export function Treadmill() {
     ) => {
       if (area !== 'local') return;
 
-      // Theme changed: fetch and apply CSS vars to the Shadow DOM wrapper.
-      // This path never touches the engine — ongoing typing is uninterrupted.
+      // Theme changed: local lookup, instant — never touches the engine.
       if (changes.theme?.newValue) {
-        const newThemeKey = changes.theme.newValue as string;
-        void fetchTheme(newThemeKey)
-          .catch(() => ({}))
-          .then(applyThemeToShadow);
+        applyThemeToShadow(changes.theme.newValue as string);
       }
 
-      // Word list changed: fetch and reset the engine with the new pool.
-      // This path never re-applies the theme — colors stay as-is.
+      // Word list changed: async fetch then engine reset — never re-applies theme.
       if (changes.wordList?.newValue) {
         const newListKey = changes.wordList.newValue as string;
         void fetchWordList(newListKey)
@@ -155,7 +144,8 @@ const TREADMILL_CSS = `
 #tm-bar {
   position: fixed; bottom: 0; left: 0;
   width: 100%; height: 48px;
-  background: transparent; overflow: hidden;
+  background-color: transparent !important;
+  overflow: hidden;
   z-index: 2147483647; pointer-events: none;
   display: flex; align-items: center;
 }
@@ -164,18 +154,42 @@ const TREADMILL_CSS = `
   position: relative; white-space: nowrap; will-change: transform;
   font-family: 'Courier New', Courier, monospace;
   font-size: 26px; line-height: 1;
+  background-color: transparent !important;
 }
 
-.c             { display: inline-block; color: var(--tm-text, #fff); opacity: .22; }
-.c[data-s="u"] { opacity: .65; }
-.c[data-s="a"] { opacity: 1; border-bottom: 2px solid var(--tm-text, #fff); }
-.c[data-s="x"] { color: var(--tm-error, #f33) !important; opacity: 1; }
+/* All spans: base color + typed (dimmed) state. */
+.c {
+  display: inline-block;
+  color: var(--tm-text, #fff) !important;
+  -webkit-text-fill-color: var(--tm-text, #fff) !important;
+  background-color: transparent !important;
+  opacity: .22 !important;
+}
+
+/* Upcoming — not yet reached. */
+.c[data-s="u"] { opacity: .65 !important; }
+
+/* Active cursor. */
+.c[data-s="a"] {
+  opacity: 1 !important;
+  border-bottom: 2px solid var(--tm-text, #fff) !important;
+}
+
+/* Permanent error — wrong key was pressed. */
+.c[data-s="e"] {
+  color: var(--tm-error, #f33) !important;
+  -webkit-text-fill-color: var(--tm-error, #f33) !important;
+  opacity: 1 !important;
+}
 
 #tm-stats {
   position: fixed; bottom: 52px; right: 16px;
   font-family: 'Courier New', Courier, monospace; font-size: 12px;
-  color: var(--tm-sub, #888); pointer-events: none;
-  z-index: 2147483647; opacity: .7; display: flex; gap: 12px;
+  color: var(--tm-sub, #888) !important;
+  -webkit-text-fill-color: var(--tm-sub, #888) !important;
+  background-color: transparent !important;
+  pointer-events: none;
+  z-index: 2147483647; opacity: .7 !important; display: flex; gap: 12px;
 }
 #tm-stats span { white-space: nowrap; }
 `;

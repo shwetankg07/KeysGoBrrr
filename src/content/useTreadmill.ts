@@ -2,10 +2,12 @@ import { useEffect, useRef, useCallback } from 'react';
 import { makeWordStream } from '../shared/fetchWords';
 import { saveSession }    from '../shared/storage';
 
-const FONT_SZ       = 26;   // px — must match TREADMILL_CSS font-size
-const EASE_MS       = 65;   // translateX transition speed
-const REFILL        = 200;  // chars ahead before appending more
-const SESSION_WORDS = 25;   // word boundary auto-save interval
+const FONT_SZ       = 26;    // px — must match TREADMILL_CSS font-size
+const LERP_FACTOR   = 0.3;   // fraction of remaining distance closed per 60fps frame
+const LERP_SNAP     = 0.5;   // px — below this delta, snap and stop the loop
+const CHAR_BUFFER   = 250;   // chars to keep rendered ahead of the cursor
+const TRIM_BEHIND   = 50;    // prune spans more than this many chars behind cursor
+const SESSION_WORDS = 25;    // word boundary auto-save interval
 
 interface TreadmillRefs {
   barEl:      HTMLDivElement;
@@ -17,15 +19,19 @@ interface TreadmillRefs {
 interface Engine {
   text:        string;
   spans:       HTMLSpanElement[];
+  spanOffset:  number;
   cursor:      number;
   charW:       number;
   wordBag:     () => string;
   correctKeys: number;
   totalKeys:   number;
   startTime:   number | null;
-  flashTimer:  ReturnType<typeof setTimeout> | null;
   wordsDone:   number;
-  wordList:    string;  // stored on the engine so autoSave never needs a closure param
+  wordList:    string;
+  // ── Visual state (owned by the rAF loop) ──────────────────────────────────
+  targetX:     number;  // where the track should end up (set on every cursor change)
+  currentX:    number;  // where the track is right now (interpolated each frame)
+  rafId:       number;  // 0 = loop stopped, >0 = pending requestAnimationFrame id
 }
 
 // ── Pure helpers (no React) ───────────────────────────────────────────────────
@@ -46,34 +52,89 @@ function measureChar(): number {
   return w;
 }
 
-function makeSpan(ch: string, state: 'u' | 'a' | 't'): HTMLSpanElement {
+function makeSpan(ch: string, state: 'u' | 'a' | 't' | 'e'): HTMLSpanElement {
   const sp     = document.createElement('span');
   sp.className = 'c';
   sp.dataset.s = state;
-  // ' ' (non-breaking space) guarantees a fixed, collapsible-proof width
-  // inside an inline-block span regardless of the parent's white-space mode.
+  // ' ' (non-breaking space) prevents inline-block collapse for space chars.
+  // eng.text keeps ' ' so spacebar key comparison still works.
   sp.textContent = ch === ' ' ? ' ' : ch;
   return sp;
 }
 
-function slide(eng: Engine, barEl: HTMLDivElement, trackEl: HTMLDivElement, animated: boolean) {
-  const tx = barEl.offsetWidth / 2 - eng.cursor * eng.charW - eng.charW / 2;
-  trackEl.style.transition = animated ? `transform ${EASE_MS}ms linear` : 'none';
-  trackEl.style.transform  = `translateX(${Math.round(tx)}px)`;
+// Compute where the track must sit for the cursor character to be dead-center.
+// Reads barEl.offsetWidth — call from keydown (one layout read per keypress),
+// never from inside the rAF tick to avoid forced layout per frame.
+function computeTargetX(eng: Engine, barEl: HTMLDivElement): number {
+  const relCursor = eng.cursor - eng.spanOffset;
+  return barEl.offsetWidth / 2 - relCursor * eng.charW - eng.charW / 2;
 }
 
-function appendText(eng: Engine, trackEl: HTMLDivElement, wordCount: number) {
-  let chunk = '';
-  for (let i = 0; i < wordCount; i++) {
-    if (eng.text.length + chunk.length) chunk += ' ';
-    chunk += eng.wordBag();
+// Start the LERP loop if it isn't already running.
+// If it IS running, updating eng.targetX is enough — the existing tick will
+// chase the new value on its next frame without a restart.
+function startRaf(eng: Engine, trackEl: HTMLDivElement) {
+  if (eng.rafId) return;
+
+  function tick() {
+    const delta = eng.targetX - eng.currentX;
+
+    if (Math.abs(delta) < LERP_SNAP) {
+      // Sub-pixel: snap, write once, stop the loop.
+      eng.currentX = eng.targetX;
+      trackEl.style.transform = `translateX(${eng.currentX}px)`;
+      eng.rafId = 0;
+      return;
+    }
+
+    eng.currentX += delta * LERP_FACTOR;
+    trackEl.style.transform = `translateX(${eng.currentX}px)`;
+    eng.rafId = requestAnimationFrame(tick);
   }
-  for (const ch of chunk) {
-    const sp = makeSpan(ch, 'u'); // spaces and letters both start as upcoming
-    trackEl.appendChild(sp);
-    eng.spans.push(sp);
+
+  eng.rafId = requestAnimationFrame(tick);
+}
+
+function stopRaf(eng: Engine) {
+  if (eng.rafId) {
+    cancelAnimationFrame(eng.rafId);
+    eng.rafId = 0;
   }
-  eng.text += chunk;
+}
+
+// Append words until at least `targetChars` new characters have been added.
+// Words/quotes are always completed in full — never a mid-word cut.
+// Uses a DocumentFragment so the single reflow happens on trackEl.appendChild.
+function appendText(eng: Engine, trackEl: HTMLDivElement, targetChars: number) {
+  const frag = document.createDocumentFragment();
+  let added  = 0;
+
+  while (added < targetChars) {
+    const sep   = eng.text.length > 0 ? ' ' : '';
+    const word  = eng.wordBag();
+    const chunk = sep + word;
+
+    for (const ch of chunk) {
+      const sp = makeSpan(ch, 'u');
+      frag.appendChild(sp);
+      eng.spans.push(sp);
+    }
+
+    eng.text += chunk;
+    added    += chunk.length;
+  }
+
+  trackEl.appendChild(frag);
+}
+
+// Remove spans that have scrolled far enough left to never be visible again.
+// Adjusts spanOffset so all cursor → span index lookups remain correct.
+function trimSpans(eng: Engine) {
+  const surplus = (eng.cursor - eng.spanOffset) - TRIM_BEHIND;
+  if (surplus <= 0) return;
+  const pruned = eng.spans.splice(0, surplus);
+  for (const sp of pruned) sp.remove();
+  eng.spanOffset += surplus;
 }
 
 function calcWpm(eng: Engine): number {
@@ -102,103 +163,127 @@ async function autoSave(eng: Engine) {
 
 // ── Hook ──────────────────────────────────────────────────────────────────────
 
-/**
- * Manages the imperative treadmill engine.
- *
- * The hook intentionally owns NO word-list or theme state — both are driven
- * from outside via the returned `resetEngine` callback and direct DOM mutations
- * on the Shadow DOM refs. This keeps the engine reset path explicit and
- * prevents unrelated state changes from wiping typing progress.
- */
 export function useTreadmill(refs: TreadmillRefs | null): {
   resetEngine: (words: string[], wordList: string) => void;
 } {
   const engRef = useRef<Engine | null>(null);
 
-  /**
-   * Tear down any running engine and start fresh with a new word pool.
-   * Safe to call at any time; clears the pending flash timer so no stale
-   * class mutation fires after the spans are removed.
-   */
+  // Cancel any rAF still running when the component unmounts.
+  useEffect(() => {
+    return () => { if (engRef.current) stopRaf(engRef.current); };
+  }, []);
+
   const resetEngine = useCallback(
     (words: string[], wordList: string) => {
       if (!refs || !words.length) return;
       const { barEl, trackEl, statsEl } = refs;
 
-      // Cancel any in-flight flash from the previous engine.
-      if (engRef.current?.flashTimer) clearTimeout(engRef.current.flashTimer);
+      // Stop the outgoing engine's loop before replacing it.
+      if (engRef.current) stopRaf(engRef.current);
       trackEl.innerHTML = '';
+
+      const initialX = barEl.offsetWidth / 2 - /* relCursor=0 */ 0 - measureChar() / 2;
 
       const eng: Engine = {
         text:        '',
         spans:       [],
+        spanOffset:  0,
         cursor:      0,
         charW:       measureChar(),
         wordBag:     makeWordStream(words),
         correctKeys: 0,
         totalKeys:   0,
         startTime:   null,
-        flashTimer:  null,
         wordsDone:   0,
         wordList,
+        targetX:     initialX,
+        currentX:    initialX,
+        rafId:       0,
       };
       engRef.current = eng;
 
-      appendText(eng, trackEl, 250);
+      // Recompute with the real charW now that the engine is built.
+      const tx = computeTargetX(eng, barEl);
+      eng.targetX = tx;
+      eng.currentX = tx;
+
+      appendText(eng, trackEl, CHAR_BUFFER);
       eng.spans[0].dataset.s = 'a';
 
-      // Position without animation, then unlock transition for subsequent slides.
-      slide(eng, barEl, trackEl, false);
-      requestAnimationFrame(() => {
-        trackEl.style.transition = `transform ${EASE_MS}ms linear`;
-      });
+      // Apply position instantly (no animation on reset) and clear any
+      // CSS transition that may have been left on the element.
+      trackEl.style.transition = 'none';
+      trackEl.style.transform  = `translateX(${tx}px)`;
 
       updateStats(eng, statsEl);
+      // rAF loop stays dormant until the first keypress.
     },
     [refs],
   );
 
-  // Global keydown — capture phase so we intercept before YouTube et al.
   const handleKey = useCallback(
     (e: KeyboardEvent) => {
       const eng = engRef.current;
       if (!refs || !eng) return;
-      if (e.ctrlKey || e.altKey || e.metaKey || e.key.length !== 1) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+      const { barEl, trackEl, statsEl } = refs;
+
+      // ── Backspace: retreat cursor ──────────────────────────────────────────
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (eng.cursor <= eng.spanOffset) return; // at the trim boundary, can't go back
+
+        const curSp = eng.spans[eng.cursor - eng.spanOffset];
+        if (curSp) curSp.dataset.s = 'u';
+
+        eng.cursor--;
+        eng.spans[eng.cursor - eng.spanOffset].dataset.s = 'a';
+
+        // Span states updated instantly ↑. Now schedule the visual position.
+        eng.targetX = computeTargetX(eng, barEl);
+        startRaf(eng, trackEl);
+        return;
+      }
+
+      // ── Printable characters: always advance ──────────────────────────────
+      if (e.key.length !== 1) return;
 
       e.preventDefault();
       e.stopPropagation();
 
-      const { barEl, trackEl, statsEl } = refs;
-      const sp = eng.spans[eng.cursor];
+      const sp = eng.spans[eng.cursor - eng.spanOffset];
       if (!sp) return;
 
-      if (e.key === eng.text[eng.cursor]) {
-        // ✓ Correct keystroke
-        sp.dataset.s = 't';
-        eng.cursor++;
-        eng.correctKeys++;
-        eng.totalKeys++;
-        if (!eng.startTime) eng.startTime = Date.now();
+      if (!eng.startTime) eng.startTime = Date.now();
+      eng.totalKeys++;
 
+      // Span color update is instant — happens before the rAF fires.
+      if (e.key === eng.text[eng.cursor]) {
+        sp.dataset.s = 't';
+        eng.correctKeys++;
         if (e.key === ' ') {
           eng.wordsDone++;
           if (eng.wordsDone % SESSION_WORDS === 0) void autoSave(eng);
         }
-
-        if (eng.text.length - eng.cursor < REFILL) appendText(eng, trackEl, 150);
-
-        eng.spans[eng.cursor].dataset.s = 'a';
-        slide(eng, barEl, trackEl, true);
-        updateStats(eng, statsEl);
-
       } else {
-        // ✗ Wrong — brief red flash, no advance
-        eng.totalKeys++;
-        if (eng.flashTimer) clearTimeout(eng.flashTimer);
-        sp.dataset.s   = 'x';
-        eng.flashTimer = setTimeout(() => { sp.dataset.s = 'a'; }, 180);
-        updateStats(eng, statsEl);
+        sp.dataset.s = 'e';
       }
+
+      eng.cursor++;
+
+      if (eng.text.length - eng.cursor < CHAR_BUFFER) appendText(eng, trackEl, CHAR_BUFFER);
+      trimSpans(eng);
+
+      eng.spans[eng.cursor - eng.spanOffset].dataset.s = 'a';
+
+      // Span states updated instantly ↑. Schedule the visual slide.
+      eng.targetX = computeTargetX(eng, barEl);
+      startRaf(eng, trackEl);
+
+      updateStats(eng, statsEl);
     },
     [refs],
   );

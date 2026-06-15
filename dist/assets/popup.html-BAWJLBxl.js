@@ -1,5 +1,5 @@
 import { r as reactExports, j as jsxRuntimeExports, c as createRoot, R as React } from './client-2fZS0xvb.js';
-import { g as getSettings, W as WORD_LISTS, T as THEMES, s as setSettings, a as getSessions } from './storage-D-rnLahJ.js';
+import { g as getSettings, W as WORD_LISTS, T as THEMES, s as setSettings, a as getSessions } from './storage-Bq9HwMKl.js';
 
 true&&(function polyfill() {
   const relList = document.createElement("link").relList;

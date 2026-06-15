@@ -1,14 +1,12 @@
 import { fetchWordList } from '../shared/fetchWords';
-import { fetchTheme }    from '../shared/fetchTheme';
 import { getSettings }   from '../shared/storage';
 
-// Pre-warm the cache for the user's currently selected word list & theme
-// so the content script doesn't have to wait on first load.
+// Pre-warm the word-list cache for the user's currently selected list.
+// Theme colours are now a local lookup table (no network call needed).
 async function warmCache(): Promise<void> {
   try {
-    const { wordList, theme } = await getSettings();
-    await Promise.all([fetchWordList(wordList), fetchTheme(theme)]);
-    console.log('[bg] cache warmed:', wordList, theme);
+    const { wordList } = await getSettings();
+    await fetchWordList(wordList);
   } catch (e) {
     console.warn('[bg] cache warm failed:', e);
   }

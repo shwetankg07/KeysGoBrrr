@@ -1,11 +1,10 @@
-import { f as fetchWordList, a as fetchTheme } from './fetchTheme-CkLY-wyZ.js';
-import { g as getSettings } from './storage-D-rnLahJ.js';
+import { f as fetchWordList } from './fetchWords-Dd_WHTY-.js';
+import { g as getSettings } from './storage-Bq9HwMKl.js';
 
 async function warmCache() {
   try {
-    const { wordList, theme } = await getSettings();
-    await Promise.all([fetchWordList(wordList), fetchTheme(theme)]);
-    console.log("[bg] cache warmed:", wordList, theme);
+    const { wordList } = await getSettings();
+    await fetchWordList(wordList);
   } catch (e) {
     console.warn("[bg] cache warm failed:", e);
   }
