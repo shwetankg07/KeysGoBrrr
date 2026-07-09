@@ -13,10 +13,11 @@ const FALLBACK_WORDS: string[] = [
 ];
 
 interface TreadmillRefs {
-  barEl:      HTMLDivElement;
-  trackEl:    HTMLDivElement;
-  statsEl:    HTMLDivElement;
-  shadowRoot: ShadowRoot;
+  barEl:       HTMLDivElement;
+  trackEl:     HTMLDivElement;
+  statsEl:     HTMLDivElement;
+  telemetryEl: HTMLDivElement; // TEMP DIAGNOSTIC — jitter investigation HUD, remove with useTreadmill.ts's equivalent once resolved
+  shadowRoot:  ShadowRoot;
 }
 
 export function Treadmill() {
@@ -53,14 +54,19 @@ export function Treadmill() {
     const bar       = document.createElement('div'); bar.id   = 'tm-bar';
     const track     = document.createElement('div'); track.id = 'tm-track';
     const stats     = document.createElement('div'); stats.id = 'tm-stats';
+    // TEMP DIAGNOSTIC — on-screen frame telemetry for the jitter investigation.
+    // Written every rAF tick by useTreadmill.ts. Delete this element + the
+    // writes in useTreadmill.ts once the root cause is found.
+    const telemetry = document.createElement('div'); telemetry.id = 'tm-telemetry';
 
     bar.appendChild(track);
     themeHost.appendChild(bar);
     themeHost.appendChild(stats);
+    themeHost.appendChild(telemetry);
     shadow.appendChild(themeHost);
 
     themeHostRef.current = themeHost;
-    setRefs({ barEl: bar, trackEl: track, statsEl: stats, shadowRoot: shadow });
+    setRefs({ barEl: bar, trackEl: track, statsEl: stats, telemetryEl: telemetry, shadowRoot: shadow });
 
     return () => { host.remove(); };
   }, []);
@@ -148,13 +154,32 @@ const TREADMILL_CSS = `
   overflow: hidden;
   z-index: 2147483647; pointer-events: none;
   display: flex; align-items: center;
+  /* Own a 3D rendering context so the child track's translate3d is composited
+     on its own layer instead of being flattened into the page's 2D context —
+     required for the GPU snapping below to actually take effect on Wayland. */
+  perspective: 1000px;
+  transform-style: preserve-3d;
 }
 
 #tm-track {
-  position: relative; white-space: nowrap; will-change: transform;
+  position: relative; white-space: nowrap;
+  will-change: transform;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  -webkit-font-smoothing: antialiased;
   font-family: 'Courier New', Courier, monospace;
   font-size: 26px; line-height: 1;
+  letter-spacing: 0;
   background-color: transparent !important;
+  /* Hard layout/paint/style containment: the engine never needs to check
+     ancestors or siblings when this subtree repaints during the slide,
+     eliminating the layout recalculation that was feeding the jitter. */
+  contain: layout paint style;
+  /* Skip kerning/ligature shaping and use the engine's cheaper glyph-
+     positioning path — less precise sub-pixel placement, but a fixed,
+     stable one instead of being recomputed every frame during the slide. */
+  text-rendering: optimizeSpeed;
+  font-variant-ligatures: none;
 }
 
 /* All spans: base color + typed (dimmed) state. */
@@ -169,10 +194,12 @@ const TREADMILL_CSS = `
 /* Upcoming — not yet reached. */
 .c[data-s="u"] { opacity: .65 !important; }
 
-/* Active cursor. */
+/* Active cursor. box-shadow (not border) so the underline is paint-only —
+   border-bottom would add to this span's box height and force a line-box
+   layout recompute every time the cursor moves to a new span. */
 .c[data-s="a"] {
   opacity: 1 !important;
-  border-bottom: 2px solid var(--tm-text, #fff) !important;
+  box-shadow: inset 0 -2px 0 0 var(--tm-text, #fff) !important;
 }
 
 /* Permanent error — wrong key was pressed. */
@@ -192,4 +219,20 @@ const TREADMILL_CSS = `
   z-index: 2147483647; opacity: .7 !important; display: flex; gap: 12px;
 }
 #tm-stats span { white-space: nowrap; }
+
+/* TEMP DIAGNOSTIC — jitter investigation HUD. Remove this rule along with
+   the element creation in Treadmill.tsx and the writes in useTreadmill.ts
+   once the root cause is found. */
+#tm-telemetry {
+  position: fixed; top: 8px; right: 8px;
+  font-family: 'Courier New', Courier, monospace; font-size: 11px;
+  line-height: 1.5; white-space: pre;
+  color: #0f0 !important;
+  -webkit-text-fill-color: #0f0 !important;
+  background-color: rgba(0,0,0,0.75) !important;
+  padding: 6px 8px;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 2147483647;
+}
 `;

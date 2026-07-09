@@ -2,20 +2,24 @@ import { useEffect, useRef, useCallback } from 'react';
 import { makeWordStream } from '../shared/fetchWords';
 import { saveSession }    from '../shared/storage';
 
-const FONT_SZ       = 26;    // px — must match TREADMILL_CSS font-size
-const LERP_FACTOR   = 0.3;   // fraction of remaining distance closed per 60fps frame
-const LERP_SNAP     = 0.5;   // px — below this delta, snap and stop the loop
-const CHAR_BUFFER   = 250;   // chars to keep rendered ahead of the cursor
-const TRIM_BEHIND   = 50;    // prune spans more than this many chars behind cursor
-const SESSION_WORDS = 25;    // word boundary auto-save interval
+const FONT_SZ        = 26;   // px — must match TREADMILL_CSS font-size
+const DECAY_RATE     = 20;   // exponential-decay constant (per second)
+const SNAP_THRESHOLD = 0.01; // px — snap currentX to targetX below this delta
+const CHAR_BUFFER    = 250;  // chars to keep rendered ahead of the cursor
+const TRIM_BEHIND    = 50;   // prune spans more than this many chars behind cursor
+const SESSION_WORDS  = 25;   // word boundary auto-save interval
 
 interface TreadmillRefs {
-  barEl:      HTMLDivElement;
-  trackEl:    HTMLDivElement;
-  statsEl:    HTMLDivElement;
-  shadowRoot: ShadowRoot;
+  barEl:       HTMLDivElement;
+  trackEl:     HTMLDivElement;
+  statsEl:     HTMLDivElement;
+  telemetryEl: HTMLDivElement; // TEMP DIAGNOSTIC — jitter investigation HUD, see tick()
+  shadowRoot:  ShadowRoot;
 }
 
+// Engine holds only logical typing state — no animation fields.
+// Physics state lives in hook-level refs so the persistent loop owns it
+// exclusively and is never invalidated by engine resets.
 interface Engine {
   text:        string;
   spans:       HTMLSpanElement[];
@@ -28,14 +32,15 @@ interface Engine {
   startTime:   number | null;
   wordsDone:   number;
   wordList:    string;
-  // ── Visual state (owned by the rAF loop) ──────────────────────────────────
-  targetX:     number;  // where the track should end up (set on every cursor change)
-  currentX:    number;  // where the track is right now (interpolated each frame)
-  rafId:       number;  // 0 = loop stopped, >0 = pending requestAnimationFrame id
 }
 
 // ── Pure helpers (no React) ───────────────────────────────────────────────────
 
+// getBoundingClientRect() almost never returns a whole number for real font
+// metrics (e.g. 15.59375px). Rounding here means every downstream n * charW
+// computation (span positions, computeTargetX) lands on an exact integer —
+// no fractional cumulative drift across hundreds of characters, and no
+// per-glyph sub-pixel rasterization shift as the track translates.
 function measureChar(): number {
   const probe = document.createElement('span');
   Object.assign(probe.style, {
@@ -49,62 +54,44 @@ function measureChar(): number {
   document.body.appendChild(probe);
   const w = probe.getBoundingClientRect().width;
   document.body.removeChild(probe);
-  return w;
+  return Math.round(w);
 }
 
-function makeSpan(ch: string, state: 'u' | 'a' | 't' | 'e'): HTMLSpanElement {
-  const sp     = document.createElement('span');
-  sp.className = 'c';
-  sp.dataset.s = state;
-  // ' ' (non-breaking space) prevents inline-block collapse for space chars.
+// charW is forced onto every span as an explicit width (rather than letting
+// each glyph's natural advance width determine layout) so the whole row sits
+// on an exact integer-pixel grid — the font's own metrics no longer get a
+// vote on character-cell width.
+function makeSpan(ch: string, state: 'u' | 'a' | 't' | 'e', charW: number): HTMLSpanElement {
+  const sp       = document.createElement('span');
+  sp.className   = 'c';
+  sp.dataset.s   = state;
+  sp.style.width = `${charW}px`;
+  // ' ' (non-breaking space) prevents inline-block collapse for space chars.
   // eng.text keeps ' ' so spacebar key comparison still works.
   sp.textContent = ch === ' ' ? ' ' : ch;
   return sp;
 }
 
-// Compute where the track must sit for the cursor character to be dead-center.
-// Reads barEl.offsetWidth — call from keydown (one layout read per keypress),
-// never from inside the rAF tick to avoid forced layout per frame.
+// One layout read per keypress (barEl.offsetWidth), never inside the rAF tick.
 function computeTargetX(eng: Engine, barEl: HTMLDivElement): number {
   const relCursor = eng.cursor - eng.spanOffset;
   return barEl.offsetWidth / 2 - relCursor * eng.charW - eng.charW / 2;
 }
 
-// Start the LERP loop if it isn't already running.
-// If it IS running, updating eng.targetX is enough — the existing tick will
-// chase the new value on its next frame without a restart.
-function startRaf(eng: Engine, trackEl: HTMLDivElement) {
-  if (eng.rafId) return;
-
-  function tick() {
-    const delta = eng.targetX - eng.currentX;
-
-    if (Math.abs(delta) < LERP_SNAP) {
-      // Sub-pixel: snap, write once, stop the loop.
-      eng.currentX = eng.targetX;
-      trackEl.style.transform = `translateX(${eng.currentX}px)`;
-      eng.rafId = 0;
-      return;
-    }
-
-    eng.currentX += delta * LERP_FACTOR;
-    trackEl.style.transform = `translateX(${eng.currentX}px)`;
-    eng.rafId = requestAnimationFrame(tick);
-  }
-
-  eng.rafId = requestAnimationFrame(tick);
+// TEMP DIAGNOSTIC — Wayland DPR hypothesis test.
+// devicePixelRatio-based snapping is mathematically correct, but on Wayland
+// with fractional scaling the compositor can misreport what dpr actually is,
+// making the snap land on the wrong physical grid. This version snaps to
+// whole *logical* CSS pixels instead, bypassing dpr entirely. If jitter
+// disappears with this in place, the bug is in what the platform reports for
+// devicePixelRatio, not in the snapping math.
+// Revert to the dpr-aware version once confirmed:
+//   const dpr = window.devicePixelRatio || 1;
+//   return Math.round(x * dpr) / dpr;
+function snapToDevicePixel(x: number): number {
+  return Math.round(x);
 }
 
-function stopRaf(eng: Engine) {
-  if (eng.rafId) {
-    cancelAnimationFrame(eng.rafId);
-    eng.rafId = 0;
-  }
-}
-
-// Append words until at least `targetChars` new characters have been added.
-// Words/quotes are always completed in full — never a mid-word cut.
-// Uses a DocumentFragment so the single reflow happens on trackEl.appendChild.
 function appendText(eng: Engine, trackEl: HTMLDivElement, targetChars: number) {
   const frag = document.createDocumentFragment();
   let added  = 0;
@@ -115,7 +102,7 @@ function appendText(eng: Engine, trackEl: HTMLDivElement, targetChars: number) {
     const chunk = sep + word;
 
     for (const ch of chunk) {
-      const sp = makeSpan(ch, 'u');
+      const sp = makeSpan(ch, 'u', eng.charW);
       frag.appendChild(sp);
       eng.spans.push(sp);
     }
@@ -127,8 +114,6 @@ function appendText(eng: Engine, trackEl: HTMLDivElement, targetChars: number) {
   trackEl.appendChild(frag);
 }
 
-// Remove spans that have scrolled far enough left to never be visible again.
-// Adjusts spanOffset so all cursor → span index lookups remain correct.
 function trimSpans(eng: Engine) {
   const surplus = (eng.cursor - eng.spanOffset) - TRIM_BEHIND;
   if (surplus <= 0) return;
@@ -168,59 +153,192 @@ export function useTreadmill(refs: TreadmillRefs | null): {
 } {
   const engRef = useRef<Engine | null>(null);
 
-  // Cancel any rAF still running when the component unmounts.
-  useEffect(() => {
-    return () => { if (engRef.current) stopRaf(engRef.current); };
-  }, []);
+  // ── Physics refs — owned exclusively by the persistent rAF loop ─────────────
+  // Stored outside the Engine so they survive engine resets and the loop
+  // never needs to be restarted. There is exactly one loop per component mount.
+  const targetXRef      = useRef(0);   // desired track position (set by keydown)
+  const currentXRef     = useRef(0);   // actual rendered position (set by loop)
+  const rafIdRef        = useRef(0);   // rAF handle — used only for cleanup on unmount
+  const lastTimeRef     = useRef(0);   // performance.now() of the previous tick
+  const accumulatorRef  = useRef(0);   // leftover real time (s) not yet consumed by a fixed step
+  const frameCountRef   = useRef(0);   // TEMP DIAGNOSTIC — frame index shown on the telemetry HUD
 
+  // TEMP DIAGNOSTIC — oscillation trap. Legitimate motion always moves
+  // *toward* targetXRef.current and never overshoots it — true for forward
+  // typing (target moves further away, current chases it down), backspace
+  // (target moves back, current eases up to meet it), and ordinary
+  // mid-decay settling alike. A simpler "did snappedX go up" check can't
+  // tell a real math bug apart from ordinary backward easing after
+  // backspace — verified by testing: backspace's own per-frame backward
+  // step is only a few px, the same order of magnitude as a hypothetical
+  // micro-stutter, so a magnitude threshold false-trips on it immediately.
+  // Comparing distance-to-target instead of raw direction is the invariant
+  // that's actually unique to a bug: correct decay can only shrink
+  // |target - current| every step, never grow it, no matter which way
+  // target or current is moving.
+  const oscillationTrippedRef = useRef(false); // latches permanently once tripped
+  const OSCILLATION_EPSILON   = 1e-6; // px — floating-point noise tolerance only
+
+  // Fixed-timestep physics: Wayland/Chromium rAF delivery can be unevenly
+  // paced frame-to-frame, especially on high-refresh displays. Feeding that
+  // raw, noisy elapsed time straight into the decay exponent makes every
+  // step size as noisy as the frame arrivals themselves. Decoupling
+  // simulation from render clock — always advancing in identical FIXED_DT
+  // increments, however ragged the real frame timing is — removes frame
+  // pacing as a variable from the physics entirely. The transform is still
+  // painted once per actual rendered frame, at native refresh rate.
+  const FIXED_DT = 1 / 120; // seconds
+
+  // ── Single persistent game loop — one per component lifetime ────────────────
+  useEffect(() => {
+    if (!refs) return;
+    const { trackEl, telemetryEl } = refs;
+
+    function tick(now: DOMHighResTimeStamp) {
+      // Real elapsed time since the last *rendered* frame; capped at 100 ms
+      // to absorb tab-switch / visibility gaps. On the very first tick
+      // lastTimeRef = 0, so this is 0 (no movement that frame).
+      const frameTime = lastTimeRef.current > 0
+        ? Math.min((now - lastTimeRef.current) / 1000, 0.1)
+        : 0;
+      lastTimeRef.current = now;
+      accumulatorRef.current += frameTime;
+
+      const prevX = currentXRef.current;
+
+      // TEMP DIAGNOSTIC — captured the instant the oscillation trap fires,
+      // inside the loop below, so the alarm can report the exact before/
+      // after/target values for that step rather than only the end-of-frame
+      // position.
+      let oscillationEvent: { before: number; after: number; target: number } | null = null;
+
+      // Drain the accumulator in fixed-size steps — 0, 1, or several per
+      // rendered frame depending on how much real time has actually passed.
+      while (accumulatorRef.current >= FIXED_DT) {
+        accumulatorRef.current -= FIXED_DT;
+
+        const target  = targetXRef.current;
+        const before  = currentXRef.current;
+        const delta   = target - before;
+
+        const after = Math.abs(delta) < SNAP_THRESHOLD
+          // Sub-pixel: snap once and stop stepping until targetX changes again.
+          ? target
+          // Exponential decay over a constant step — frame-pacing-proof.
+          // after must be a convex combination of before/target (weights
+          // exp_term/1-exp_term) so it can never land on the far side of
+          // target from before. target - delta*exp_term is that combination;
+          // target + delta*exp_term (the previous, buggy version) instead
+          // reflects across target every step — verified empirically via a
+          // tick-by-tick trace showing current crossing clean through a
+          // *fixed* target and back out the other side.
+          : target - delta * Math.exp(-DECAY_RATE * FIXED_DT);
+
+        // TEMP DIAGNOSTIC — oscillation trap (see OSCILLATION_EPSILON
+        // comment above for why this checks distance-to-target rather than
+        // raw direction/magnitude).
+        if (!oscillationTrippedRef.current && !oscillationEvent) {
+          const distBefore = Math.abs(target - before);
+          const distAfter  = Math.abs(target - after);
+          if (distAfter > distBefore + OSCILLATION_EPSILON) {
+            oscillationEvent = { before, after, target };
+          }
+        }
+
+        currentXRef.current = after;
+      }
+
+      const snappedX = snapToDevicePixel(currentXRef.current);
+
+      if (currentXRef.current !== prevX) {
+        trackEl.style.transform = `translate3d(${snappedX}px,0,0)`;
+      }
+
+      // TEMP DIAGNOSTIC — jitter investigation HUD. Written unconditionally,
+      // every single tick, regardless of whether the position changed —
+      // until the trap fires, at which point it freezes permanently.
+      if (oscillationEvent && !oscillationTrippedRef.current) {
+        oscillationTrippedRef.current = true;
+        telemetryEl.style.backgroundColor = '#ff0000';
+        telemetryEl.textContent =
+          `🚨 OSCILLATION DETECTED: jumped from ` +
+          `${snapToDevicePixel(oscillationEvent.before)} to ${snapToDevicePixel(oscillationEvent.after)}!\n` +
+          `(distance to target grew — target was ${oscillationEvent.target.toFixed(4)})\n\n` +
+          `frame    ${frameCountRef.current}\n` +
+          `dt       ${(frameTime * 1000).toFixed(2)} ms\n` +
+          `currentX ${currentXRef.current.toFixed(4)}\n` +
+          `dpr      ${window.devicePixelRatio}`;
+      } else if (!oscillationTrippedRef.current) {
+        frameCountRef.current++;
+        telemetryEl.textContent =
+          `frame    ${frameCountRef.current}\n` +
+          `dt       ${(frameTime * 1000).toFixed(2)} ms\n` +
+          `currentX ${currentXRef.current.toFixed(4)}\n` +
+          `snappedX ${snappedX}\n` +
+          `dpr      ${window.devicePixelRatio}`;
+      }
+      // else: already tripped on an earlier frame — frozen, untouched.
+
+      // Always reschedule — this loop never exits on its own.
+      rafIdRef.current = requestAnimationFrame(tick);
+    }
+
+    rafIdRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(rafIdRef.current);
+      lastTimeRef.current = 0;
+      accumulatorRef.current = 0;
+      frameCountRef.current = 0;
+      oscillationTrippedRef.current = false;
+    };
+  }, [refs]); // runs exactly once: null → TreadmillRefs
+
+  // ── Engine reset ────────────────────────────────────────────────────────────
   const resetEngine = useCallback(
     (words: string[], wordList: string) => {
       if (!refs || !words.length) return;
       const { barEl, trackEl, statsEl } = refs;
 
-      // Stop the outgoing engine's loop before replacing it.
-      if (engRef.current) stopRaf(engRef.current);
       trackEl.innerHTML = '';
 
-      const initialX = barEl.offsetWidth / 2 - /* relCursor=0 */ 0 - measureChar() / 2;
-
+      const charW = measureChar();
       const eng: Engine = {
         text:        '',
         spans:       [],
         spanOffset:  0,
         cursor:      0,
-        charW:       measureChar(),
+        charW,
         wordBag:     makeWordStream(words),
         correctKeys: 0,
         totalKeys:   0,
         startTime:   null,
         wordsDone:   0,
         wordList,
-        targetX:     initialX,
-        currentX:    initialX,
-        rafId:       0,
       };
       engRef.current = eng;
 
-      // Recompute with the real charW now that the engine is built.
+      // Compute the initial track position and snap both refs to it so the
+      // persistent loop sees no delta and writes nothing until the first keypress.
       const tx = computeTargetX(eng, barEl);
-      eng.targetX = tx;
-      eng.currentX = tx;
+      targetXRef.current     = tx;
+      currentXRef.current    = tx;
+      lastTimeRef.current    = 0; // reset dt so the next animation starts fresh
+      accumulatorRef.current = 0;
+
+      // Write directly here too so there's no 1-frame gap before the loop fires.
+      trackEl.style.transition = 'none';
+      trackEl.style.transform  = `translate3d(${snapToDevicePixel(tx)}px,0,0)`;
 
       appendText(eng, trackEl, CHAR_BUFFER);
       eng.spans[0].dataset.s = 'a';
 
-      // Apply position instantly (no animation on reset) and clear any
-      // CSS transition that may have been left on the element.
-      trackEl.style.transition = 'none';
-      trackEl.style.transform  = `translateX(${tx}px)`;
-
       updateStats(eng, statsEl);
-      // rAF loop stays dormant until the first keypress.
     },
     [refs],
   );
 
+  // ── Keydown handler ─────────────────────────────────────────────────────────
   const handleKey = useCallback(
     (e: KeyboardEvent) => {
       const eng = engRef.current;
@@ -229,12 +347,12 @@ export function useTreadmill(refs: TreadmillRefs | null): {
 
       const { barEl, trackEl, statsEl } = refs;
 
-      // ── Backspace: retreat cursor ──────────────────────────────────────────
+      // ── Backspace: retreat cursor ────────────────────────────────────────────
       if (e.key === 'Backspace') {
         e.preventDefault();
         e.stopPropagation();
 
-        if (eng.cursor <= eng.spanOffset) return; // at the trim boundary, can't go back
+        if (eng.cursor <= eng.spanOffset) return;
 
         const curSp = eng.spans[eng.cursor - eng.spanOffset];
         if (curSp) curSp.dataset.s = 'u';
@@ -242,13 +360,12 @@ export function useTreadmill(refs: TreadmillRefs | null): {
         eng.cursor--;
         eng.spans[eng.cursor - eng.spanOffset].dataset.s = 'a';
 
-        // Span states updated instantly ↑. Now schedule the visual position.
-        eng.targetX = computeTargetX(eng, barEl);
-        startRaf(eng, trackEl);
+        // Span colors updated instantly. Tell the loop where to animate to.
+        targetXRef.current = computeTargetX(eng, barEl);
         return;
       }
 
-      // ── Printable characters: always advance ──────────────────────────────
+      // ── Printable characters: always advance ─────────────────────────────────
       if (e.key.length !== 1) return;
 
       e.preventDefault();
@@ -260,7 +377,7 @@ export function useTreadmill(refs: TreadmillRefs | null): {
       if (!eng.startTime) eng.startTime = Date.now();
       eng.totalKeys++;
 
-      // Span color update is instant — happens before the rAF fires.
+      // Span color updates are synchronous — they happen before the next rAF tick.
       if (e.key === eng.text[eng.cursor]) {
         sp.dataset.s = 't';
         eng.correctKeys++;
@@ -279,9 +396,9 @@ export function useTreadmill(refs: TreadmillRefs | null): {
 
       eng.spans[eng.cursor - eng.spanOffset].dataset.s = 'a';
 
-      // Span states updated instantly ↑. Schedule the visual slide.
-      eng.targetX = computeTargetX(eng, barEl);
-      startRaf(eng, trackEl);
+      // Span colors updated instantly. Tell the loop where to animate to.
+      // This is the only animation-related line in the entire keydown handler.
+      targetXRef.current = computeTargetX(eng, barEl);
 
       updateStats(eng, statsEl);
     },
